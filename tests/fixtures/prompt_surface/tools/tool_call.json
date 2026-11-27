@@ -1,10 +1,10 @@
 {
-  "description": "Invoke deferred tools: `calls` is an array of {name, arguments}, one entry per invocation (batch independent calls; results come back in order). Arguments match the schema from `tool_describe`; approvals and hooks apply as usual.",
+  "description": "Invoke deferred tools: `calls` is an array of {name, arguments}, one entry per invocation, at most 10 entries per batch. A batch containing local/MCP tools is split into one invocation per entry (each keeps its own scope check, hooks and approval); a batch of only `connectors__` tools goes to the hosted gateway as one dispatch. Results come back in order. Arguments match the schema from `tool_describe`; approvals and hooks apply as usual.",
   "name": "tool_call",
   "parameters": {
     "properties": {
       "calls": {
-        "description": "One or more independent deferred tool invocations.",
+        "description": "One to 10 independent deferred tool invocations. Local/MCP entries are split into separate invocations; `connectors__` entries are batched together.",
         "items": {
           "properties": {
             "arguments": {

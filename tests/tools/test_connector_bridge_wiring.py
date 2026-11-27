@@ -203,6 +203,7 @@ def test_connector_intent_is_not_starved_by_local_tools_sharing_one_word():
     """The reported bug: with a large local catalog, tools that merely shared 'email' filled
     every slot and the gmail connector tool never appeared. Ranked as one corpus with the
     rarest-token gate ('gmail' is in one document), the connector tool is the only result."""
+    from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
     from tools.registry import registry
 
     defs, names = _registered_local_defs()
@@ -217,6 +218,8 @@ def test_connector_intent_is_not_starved_by_local_tools_sharing_one_word():
                     "description": "Send an email via gmail", "input_schema": {}}},
             })))
         assert out["results"][0]["matches"] == ["connectors__gmail__SEND_EMAIL"]
+        assert out["tools"]["connectors__gmail__SEND_EMAIL"]["batch_mode"] == "gateway"
+        assert out["max_calls"] == MAX_CALLS_PER_DISPATCH
     finally:
         for n in names:
             registry.deregister(n)
@@ -418,6 +421,8 @@ def test_search_never_sends_the_gateway_more_use_cases_than_it_accepts():
 
 
 def test_describe_merges_remote_schema_and_leaves_misses_in_not_found():
+    from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+
     composed = "connectors__gmail__SEND_EMAIL"
     stale = "connectors__gmail__GONE_TOOL"
 
@@ -434,6 +439,8 @@ def test_describe_merges_remote_schema_and_leaves_misses_in_not_found():
         )
     )
     assert out["tools"][composed]["parameters"] == {"type": "object"}
+    assert out["tools"][composed]["batch_mode"] == "gateway"
+    assert out["max_calls"] == MAX_CALLS_PER_DISPATCH
     assert stale in out["not_found"]
     assert "errors" not in out  # a connector miss is stale/unknown, not an error
 

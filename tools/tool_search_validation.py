@@ -198,16 +198,33 @@ _ECHO_ARGS_MAX_CHARS = 1500
 def local_batch_error(entries: list[dict[str, Any]]) -> str:
     """Rejection for a multi-entry batch that names a local tool. Restates the valid
     shape with the caller's OWN first entry: small models re-send an identical batch
-    when told only the constraint, and the echoed payload is what gets them unstuck."""
+    when told only the constraint, and the echoed payload is what gets them unstuck.
+
+    Local/MCP batches up to MAX_CALLS_PER_DISPATCH are split into one invocation per
+    entry by the agent before dispatch, so this guard only sees batches that could not
+    be split (over the cap, or a path that bypassed expansion). Name the real limit:
+    "exactly one entry for local tools" is false for the 2-10 range and sends the
+    model to a workaround it does not need."""
+    from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+
     first = entries[0]
     args = json.dumps(first.get("arguments", {}), ensure_ascii=False, separators=(",", ":"))
     if len(args) > _ECHO_ARGS_MAX_CHARS:
         args = "{...}"  # keep the correction readable; the model still has its own arguments
     retry = '{{"calls":[{{"name":{},"arguments":{}}}]}}'.format(json.dumps(first["name"], ensure_ascii=False), args)
+    if len(entries) > MAX_CALLS_PER_DISPATCH:
+        return (
+            f"tool_call takes at most {MAX_CALLS_PER_DISPATCH} calls per batch; you sent {len(entries)}. "
+            f"Retry with at most {MAX_CALLS_PER_DISPATCH} entries, then issue the remaining "
+            f"{len(entries) - MAX_CALLS_PER_DISPATCH} call(s) as separate tool_call invocations. "
+            "Batches containing local/MCP tools are split into one invocation per entry; only "
+            "connectors__ entries share one gateway dispatch."
+        )
     remaining = (f" then issue the remaining {len(entries) - 1} call(s) as separate tool_call invocations"
                  if len(entries) > 1 else "")
     return (
-        f"tool_call takes exactly one entry for local tools; you sent {len(entries)}. "
+        "tool_call batches containing local/MCP tools are split into one invocation per entry "
+        f"before execution, so each entry needs its own call; you sent {len(entries)}. "
         f"Retry with only: {retry}{remaining}. Only connectors__ names may be batched together."
     )
 

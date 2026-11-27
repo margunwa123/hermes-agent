@@ -27,6 +27,7 @@ from tools.tool_search_validation import (
     local_batch_error, normalize_tool_call_entries, not_deferrable_error, session_unavailable_error,
     unavailable_in_session_reason, validate_deferred_call_args)
 from tools.connectors import CONNECTOR_BATCH_SENTINEL, is_connector_name
+from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.search import (
     connections_in_scope, connector_entries_by_group, connectors_unavailable, remote_schemas_for)
 
@@ -310,8 +311,11 @@ def bridge_tool_schemas(deferred_count: int, listing: Optional[str] = None,
         _bridge_schema(
             TOOL_CALL_NAME,
             "Invoke deferred tools: `calls` is an array of {name, arguments}, one entry per "
-            "invocation (batch independent calls; results come back in order). Arguments match "
-            f"the schema from `{TOOL_DESCRIBE_NAME}`; approvals and hooks apply as usual.",
+            f"invocation, at most {MAX_CALLS_PER_DISPATCH} entries per batch. A batch containing "
+            "local/MCP tools is split into one invocation per entry (each keeps its own scope "
+            "check, hooks and approval); a batch of only `connectors__` tools goes to the hosted "
+            "gateway as one dispatch. Results come back in order. Arguments match the schema "
+            f"from `{TOOL_DESCRIBE_NAME}`; approvals and hooks apply as usual.",
             {
                 "calls": {
                     "type": "array",
@@ -323,7 +327,10 @@ def bridge_tool_schemas(deferred_count: int, listing: Optional[str] = None,
                         },
                         "required": ["name", "arguments"],
                     },
-                    "description": "One or more independent deferred tool invocations.",
+                    "description": (
+                        f"One to {MAX_CALLS_PER_DISPATCH} independent deferred tool invocations. "
+                        "Local/MCP entries are split into separate invocations; `connectors__` "
+                        "entries are batched together."),
                 },
             },
             ["calls"],
@@ -406,6 +413,7 @@ def _shared_tool_record(entry: CatalogEntry) -> dict[str, Any]:
         required = []
     return {"source": entry.source, "source_name": entry.source_name,
             "description": _clip_description(entry.description or ""),
+            "batch_mode": "gateway" if is_connector_name(entry.name) else "split",
             "required": [r[:64] for r in (required if isinstance(required, list) else [])
                          if isinstance(r, str)][:32]}
 
@@ -477,6 +485,7 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
         results.append(group)
     remote_count = sum(1 for name in tools_map if is_connector_name(name))
     payload: dict[str, Any] = {"queries": queries, "total_available": len(catalog) + remote_count,
+                               "max_calls": MAX_CALLS_PER_DISPATCH,
                                "results": results, "tools": tools_map}
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
@@ -519,10 +528,12 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
         remote_fn = remote_schemas.get(name)
         if fn is not None:
             tools[name] = {"description": fn.get("description", ""),
-                           "parameters": fn.get("parameters", {})}
+                           "parameters": fn.get("parameters", {}),
+                           "batch_mode": "gateway" if is_connector_name(name) else "split"}
         elif isinstance(remote_fn, dict):
             tools[name] = {"description": str(remote_fn.get("description", "")),
-                           "parameters": remote_fn.get("parameters", {})}
+                           "parameters": remote_fn.get("parameters", {}),
+                           "batch_mode": "gateway" if is_connector_name(name) else "split"}
         elif is_connector_name(name):
             (undescribed if hosted_failure else not_found).append(name)
         elif unavailable := session_unavailable_error(name, session_names):
@@ -534,7 +545,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
             errors[name] = not_deferrable_error(name, session_names)
         else:
             not_found.append(name)
-    result: dict[str, Any] = {"tools": tools}
+    result: dict[str, Any] = {"tools": tools, "max_calls": MAX_CALLS_PER_DISPATCH}
     if not_found:
         result["not_found"] = not_found
         result["hint"] = "Names in not_found are not currently available. Re-run tool_search to refresh."

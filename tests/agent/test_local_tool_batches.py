@@ -156,3 +156,19 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
         bedrock = provider_data["bedrock_content_blocks"][index]["toolUse"]
         assert anthropic["id"] == bedrock["toolUseId"] == child.id
         assert anthropic["input"] == bedrock["input"] == json.loads(child.function.arguments)
+
+
+def test_pure_local_batches_up_to_the_cap_expand_to_one_call_per_entry():
+    """2-10 local entries are a supported batch: the agent splits them into separate
+    invocations before persistence. Only an over-cap batch is left for the dispatcher
+    to reject (the report's 12-entry payload was over the cap, not a one-entry rule)."""
+    from agent.tool_call_batches import expand_local_tool_batches
+    from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+
+    local = {"name": "mcp__fixture__read", "arguments": {"path": "alpha"}}
+    for count in (2, 3, MAX_CALLS_PER_DISPATCH):
+        expanded = expand_local_tool_batches([_call([local] * count)])
+        assert len(expanded) == count
+        assert [json.loads(c.function.arguments)["calls"] for c in expanded] == [[local]] * count
+    oversized = expand_local_tool_batches([_call([local] * (MAX_CALLS_PER_DISPATCH + 1))])
+    assert len(oversized) == 1

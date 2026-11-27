@@ -251,6 +251,7 @@ class TestCatalogRanking:
 
 class TestMultiQuerySearch:
     def test_grouped_names_plus_shared_tool_map(self, issue_defs):
+        from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
         from tools.tool_search import ToolSearchConfig, dispatch_tool_search
 
         result = json.loads(dispatch_tool_search(
@@ -276,6 +277,8 @@ class TestMultiQuerySearch:
         assert record["source_name"] == "mcp-mq-linear"
         assert record["description"].startswith("Create a new issue")
         assert record["required"] == ["title", "team"]
+        assert record["batch_mode"] == "split"
+        assert result["max_calls"] == MAX_CALLS_PER_DISPATCH
         # All queries matched → no fallback block.
         assert "available_sources" not in result
         assert "hint" not in result
@@ -536,3 +539,14 @@ class TestConfigAndSchema:
         describe_params = schemas["tool_describe"]["parameters"]
         assert describe_params["required"] == ["names"]
         assert describe_params["properties"]["names"]["type"] == "array"
+
+    def test_bridge_schema_states_the_batch_cap_and_local_split(self):
+        from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+        from tools.tool_search import bridge_tool_schemas
+
+        call = {s["function"]["name"]: s["function"] for s in bridge_tool_schemas(3)}["tool_call"]
+        assert f"at most {MAX_CALLS_PER_DISPATCH} entries" in call["description"]
+        assert "split into one invocation per entry" in call["description"]
+        assert "connectors__" in call["description"]
+        calls = call["parameters"]["properties"]["calls"]
+        assert f"One to {MAX_CALLS_PER_DISPATCH}" in calls["description"]

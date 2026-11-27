@@ -22,14 +22,28 @@ def test_local_batches_rejected_before_any_entry_executes(monkeypatch, mixed):
         {"name": "connectors__gmail__SEND_EMAIL" if mixed else "todo_list", "arguments": {}},
     ]
     name, _args, error = resolve_underlying_call({"calls": calls})
-    assert name is None and "exactly one entry" in error
+    assert name is None and "one invocation per entry" in error
     invoked = []
     monkeypatch.setattr(model_tools.registry, "dispatch", lambda *a, **kw: invoked.append(a))
     monkeypatch.setattr(bridge, "_default_client_factory", lambda call=None: invoked.append("gateway"))
     result = json.loads(model_tools.handle_function_call(
         "tool_call", {"calls": calls}, enabled_toolsets=["connections", "session_search", "todo"]))
-    assert "exactly one entry" in result["error"]
+    assert "one invocation per entry" in result["error"]
     assert invoked == []
+
+
+def test_oversized_local_batch_names_the_real_batch_cap():
+    """The over-cap path must not claim local tools only take one entry: 2-10 is a
+    supported batch that the agent splits, and the 12-entry report was over the cap."""
+    from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+    from tools.tool_search import resolve_underlying_call
+
+    calls = [{"name": "session_search", "arguments": {}}] * (MAX_CALLS_PER_DISPATCH + 2)
+    name, _args, error = resolve_underlying_call({"calls": calls})
+    assert name is None
+    assert f"at most {MAX_CALLS_PER_DISPATCH}" in error
+    assert f"you sent {MAX_CALLS_PER_DISPATCH + 2}" in error
+    assert "exactly one entry" not in error
 
 
 @pytest.mark.parametrize("flatten_probe", [False, True])
