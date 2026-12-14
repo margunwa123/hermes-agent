@@ -64,10 +64,64 @@ def _validate_batch_tasks(task_list: list[dict[str, Any]]) -> Optional[str]:
             )
     return None
 
+
+def _recover_tasks_from_message(message: Any) -> Optional[list[dict[str, Any]]]:
+    """Tasks that landed under ``message`` (the steer/continue parameter) on a spawn call.
+
+    Only an unambiguous task list is recovered: a list of objects that each carry a non-empty
+    ``goal``, or the JSON encoding of exactly that. Prose, a single object, and anything with a
+    task lacking ``goal`` return None so the caller still gets the actionable error.
+    """
+    parsed: Any = message
+    if isinstance(message, str):
+        raw = message.strip()
+        if not raw.startswith("["):
+            return None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(parsed, list) or not parsed:
+        return None
+    if not all(
+        isinstance(task, dict) and isinstance(task.get("goal"), str) and task["goal"].strip()
+        for task in parsed
+    ):
+        return None
+    return parsed
+
+
+def _received_args_note(received_args: Any, *, message_present: bool) -> str:
+    """Argument NAMES the model actually sent (never values), so a caller can diagnose in one call.
+
+    ``message``/``subagent_id`` are named explicitly: both are declared parameters, so a bare
+    "No tasks provided" hides the one thing the caller needs to see — that the task payload went
+    into the steer/continue parameter.
+    """
+    note = ""
+    if isinstance(received_args, dict) and received_args:
+        keys = ", ".join(sorted(str(key) for key in received_args))
+        note = f" Received argument keys: {keys}."
+    if message_present:
+        note += (" 'message' is only for action='steer'/'continue';"
+                 " on action='spawn' pass the task array as 'tasks'.")
+    elif isinstance(received_args, dict) and "subagent_id" in received_args:
+        note += (" 'subagent_id' is only for action='steer'/'stop'/'continue';"
+                 " on action='spawn' pass the task array as 'tasks'.")
+    return note
+
+
 def _normalize_task_list(
-    goal, context, tasks, output_schema, top_role: str, max_children: int
+    goal, context, tasks, output_schema, top_role: str, max_children: int, *,
+    message: Any = None, received_args: Any = None,
 ) -> tuple[Optional[list[dict[str, Any]]], Optional[str]]:
-    """``(task_list, None)`` from ``tasks=[...]`` or the legacy single ``goal``, else ``(None, error)``."""
+    """``(task_list, None)`` from ``tasks=[...]`` or the legacy single ``goal``, else ``(None, error)``.
+
+    ``message`` is the steer/continue parameter. A spawn call whose task array was serialized
+    under it (seen live: a provider/model emitted the array under ``message``) is recovered; only
+    a list of objects with ``goal`` qualifies, so prose still fails loudly. ``received_args``
+    feeds the error's argument-name echo (names only, never values).
+    """
     recovered_tasks, tasks_error = _recover_tasks_from_json_string(tasks)
     if tasks_error:
         return None, tasks_error
@@ -76,6 +130,8 @@ def _normalize_task_list(
     # Small models emit tasks=[] alongside a single goal: treat as "no batch".
     if isinstance(tasks, list) and not tasks:
         tasks = None
+    if tasks is None and not (isinstance(goal, str) and goal.strip()):
+        tasks = _recover_tasks_from_message(message)
 
     if tasks and isinstance(tasks, list):
         if len(tasks) > max_children:
@@ -93,6 +149,7 @@ def _normalize_task_list(
         return None, (
             "No tasks provided. Pass tasks=[{goal: '...', context: '...'}, "
             "...] — one entry per subagent (a single task is a one-entry array)."
+            + _received_args_note(received_args, message_present=message is not None)
         )
 
     for i, task in enumerate(task_list):
